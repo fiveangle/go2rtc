@@ -87,46 +87,57 @@ func Do(req *http.Request) (*http.Response, error) {
 		Close(res)
 
 		auth := res.Header.Get("WWW-Authenticate")
-		if !strings.HasPrefix(auth, "Digest") {
-			return nil, errors.New("unsupported auth: " + auth)
-		}
+		switch {
+		case strings.HasPrefix(auth, "Digest"):
+			realm := Between(auth, `realm="`, `"`)
+			nonce := Between(auth, `nonce="`, `"`)
+			qop := Between(auth, `qop="`, `"`)
 
-		realm := Between(auth, `realm="`, `"`)
-		nonce := Between(auth, `nonce="`, `"`)
-		qop := Between(auth, `qop="`, `"`)
+			username := user.Username()
+			password, _ := user.Password()
+			ha1 := HexMD5(username, realm, password)
 
-		username := user.Username()
-		password, _ := user.Password()
-		ha1 := HexMD5(username, realm, password)
+			uri := req.URL.RequestURI()
+			ha2 := HexMD5(req.Method, uri)
 
-		uri := req.URL.RequestURI()
-		ha2 := HexMD5(req.Method, uri)
+			var header string
 
-		var header string
+			switch qop {
+			case "":
+				response := HexMD5(ha1, nonce, ha2)
+				header = fmt.Sprintf(
+					`Digest username="%s", realm="%s", nonce="%s", uri="%s", response="%s"`,
+					username, realm, nonce, uri, response,
+				)
+			case "auth":
+				nc := "00000001"
+				cnonce := core.RandString(32, 64)
+				response := HexMD5(ha1, nonce, nc, cnonce, qop, ha2)
+				header = fmt.Sprintf(
+					`Digest username="%s", realm="%s", nonce="%s", uri="%s", qop=%s, nc=%s, cnonce="%s", response="%s"`,
+					username, realm, nonce, uri, qop, nc, cnonce, response,
+				)
+			default:
+				return nil, errors.New("unsupported qop: " + auth)
+			}
 
-		switch qop {
-		case "":
-			response := HexMD5(ha1, nonce, ha2)
-			header = fmt.Sprintf(
-				`Digest username="%s", realm="%s", nonce="%s", uri="%s", response="%s"`,
-				username, realm, nonce, uri, response,
-			)
-		case "auth":
-			nc := "00000001"
-			cnonce := core.RandString(32, 64)
-			response := HexMD5(ha1, nonce, nc, cnonce, qop, ha2)
-			header = fmt.Sprintf(
-				`Digest username="%s", realm="%s", nonce="%s", uri="%s", qop=%s, nc=%s, cnonce="%s", response="%s"`,
-				username, realm, nonce, uri, qop, nc, cnonce, response,
-			)
+			req.Header.Set("Authorization", header)
+
+			if res, err = client.Do(req); err != nil {
+				return nil, err
+			}
+
+		case strings.HasPrefix(auth, "Basic"):
+			username := user.Username()
+			password, _ := user.Password()
+			req.Header.Set("Authorization", "Basic " + B64(username, password))
+
+			if res, err = client.Do(req); err != nil {
+				return nil, err
+			}
+
 		default:
-			return nil, errors.New("unsupported qop: " + auth)
-		}
-
-		req.Header.Set("Authorization", header)
-
-		if res, err = client.Do(req); err != nil {
-			return nil, err
+			return nil, errors.New("unsupported auth: " + auth)
 		}
 	}
 
